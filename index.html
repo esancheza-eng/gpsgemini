@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GeoCollector Pro V3 - Optimizado</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --bg-color: #0f172a; --card-bg: #1e293b; --primary: #3b82f6;
+            --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --text: #f8fafc;
+        }
+
+        body { font-family: 'Inter', sans-serif; background-color: var(--bg-color); color: var(--text); margin: 0; padding: 15px; display: flex; flex-direction: column; align-items: center; }
+        .container { width: 100%; max-width: 500px; }
+        .card { background: var(--card-bg); padding: 20px; border-radius: 16px; box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5); margin-bottom: 20px; }
+        
+        select, button, input { width: 100%; padding: 16px; margin: 10px 0; border-radius: 12px; border: none; font-size: 16px; font-weight: 700; box-sizing: border-box; transition: 0.3s; }
+        select { background: #334155; color: white; cursor: pointer; border: 2px solid transparent; }
+        select:focus { border-color: var(--primary); }
+        
+        input { background: #0f172a; color: white; border: 1px solid var(--primary); text-align: center; }
+
+        /* Estilos de botones activos */
+        .btn-start { background-color: var(--success); color: white; box-shadow: 0 4px 14px 0 rgba(16, 185, 129, 0.39); }
+        .btn-lunch { background-color: var(--warning); color: white; box-shadow: 0 4px 14px 0 rgba(245, 158, 11, 0.39); }
+        .btn-end { background-color: var(--danger); color: white; box-shadow: 0 4px 14px 0 rgba(239, 68, 68, 0.39); }
+        
+        .btn-admin { background: transparent; color: #94a3b8; font-size: 12px; border: 1px solid #475569; margin-top: 20px; }
+        .btn-excel { background-color: #8b5cf6; color: white; }
+        
+        #adminPanel { display: none; margin-top: 20px; }
+        #map { height: 300px; width: 100%; border-radius: 12px; margin-top: 15px; border: 2px solid #334155; }
+        .hidden { display: none; }
+        
+        /* Botón desactivado */
+        button:disabled { opacity: 0.1; cursor: not-allowed; filter: grayscale(1); box-shadow: none; }
+        
+        .instruction { font-size: 14px; color: var(--primary); text-align: center; margin-bottom: 15px; background: rgba(59, 130, 246, 0.1); padding: 10px; border-radius: 8px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header style="text-align:center; margin-bottom:20px;">
+        <h1 style="margin-bottom:5px;">GeoCollector <span style="color: var(--primary);">Pro</span></h1>
+        <div id="statusBadge" style="font-size: 11px; opacity: 0.7;">CONTROL DE ASISTENCIA GPS</div>
+    </header>
+
+    <div class="card">
+        <div class="instruction" id="nextStepText">Seleccione un nombre para comenzar</div>
+        
+        <select id="collectorSelect" onchange="enableFirstButton()">
+            <option value="" disabled selected>--- SELECCIONE COBRADOR ---</option>
+            </select>
+        
+        <button id="btnStart" class="btn-start" onclick="processStep('start')" disabled>▶ INICIAR JORNADA</button>
+        <button id="btnLunchStart" class="btn-lunch" onclick="processStep('lunchStart')" disabled>🍴 INICIO ALMUERZO</button>
+        <button id="btnLunchEnd" class="btn-lunch" onclick="processStep('lunchEnd')" disabled>✅ FIN ALMUERZO</button>
+        <button id="btnEnd" class="btn-end" onclick="processStep('end')" disabled>⏹ FINALIZAR JORNADA</button>
+    </div>
+
+    <button class="btn-admin" onclick="toggleAdminLogin()">⚙️ Panel Administrador (supervisor)</button>
+
+    <div id="loginArea" class="card hidden">
+        <input type="password" id="adminCode" placeholder="Código de acceso">
+        <button onclick="accessAdmin()" style="background: var(--primary); color:white;">DESBLOQUEAR PANEL</button>
+    </div>
+
+    <div id="adminPanel" class="card">
+        <h3 style="margin:0 0 10px 0;">📊 Monitoreo de: <span id="adminUserTitle" style="color:var(--primary)"></span></h3>
+        <div id="map"></div>
+        <button class="btn-excel" onclick="exportToExcel()">📥 DESCARGAR EXCEL</button>
+        <button onclick="resetAll()" style="background:transparent; color:var(--danger); border:1px solid var(--danger); margin-top:20px; font-size:12px;">🗑️ BORRAR TODO Y EMPEZAR DE NUEVO</button>
+    </div>
+</div>
+
+<script>
+    const CLAVE = "1984";
+    let map, pathLine, tracker;
+    
+    // Carga inicial de datos
+    let db = JSON.parse(localStorage.getItem('fieldDataV3')) || {
+        user: '',
+        times: { start: '', lStart: '', lEnd: '', end: '' },
+        path: [],
+        step: 0 
+    };
+
+    // Llenar la lista
+    const combo = document.getElementById('collectorSelect');
+    for (let i = 1; i <= 14; i++) {
+        let opt = document.createElement('option');
+        opt.value = `Cobrador ${i}`;
+        opt.innerText = `COBRADOR ${i}`;
+        combo.appendChild(opt);
+    }
+
+    // Activa el botón de inicio apenas se selecciona el nombre
+    function enableFirstButton() {
+        if (db.step === 0) {
+            db.user = combo.value;
+            db.step = 1;
+            saveData();
+            refreshInterface();
+        }
+    }
+
+    function processStep(type) {
+        // Pedir GPS solo en el primer paso
+        if (type === 'start') {
+            if (!navigator.geolocation) return alert("Tu móvil no soporta GPS");
+            
+            navigator.geolocation.getCurrentPosition(() => {
+                confirmStep(type);
+                initGPS();
+            }, () => alert("ERROR: Debes permitir la ubicación para marcar inicio."));
+        } else {
+            confirmStep(type);
+        }
+    }
+
+    function confirmStep(type) {
+        const time = new Date().toLocaleTimeString();
+        db.times[type] = time;
+        
+        if (type === 'start') db.step = 2;
+        if (type === 'lunchStart') db.step = 3;
+        if (type === 'lunchEnd') db.step = 4;
+        if (type === 'end') {
+            db.step = 5;
+            clearInterval(tracker);
+        }
+        
+        saveData();
+        refreshInterface();
+    }
+
+    function initGPS() {
+        getPos();
+        tracker = setInterval(getPos, 300000); // 5 minutos
+    }
+
+    function getPos() {
+        navigator.geolocation.getCurrentPosition(p => {
+            db.path.push({
+                lat: p.coords.latitude, 
+                lng: p.coords.longitude, 
+                t: new Date().toLocaleTimeString()
+            });
+            saveData();
+            if (map) drawMap();
+        }, null, { enableHighAccuracy: true });
+    }
+
+    function refreshInterface() {
+        const s = db.step;
+        document.getElementById('btnStart').disabled = (s !== 1);
+        document.getElementById('btnLunchStart').disabled = (s !== 2);
+        document.getElementById('btnLunchEnd').disabled = (s !== 3);
+        document.getElementById('btnEnd').disabled = (s !== 4);
+        
+        combo.disabled = (s > 0);
+        if (db.user) combo.value = db.user;
+
+        const msgs = [
+            "Seleccione un nombre para comenzar",
+            "Paso 1: Toque INICIAR JORNADA",
+            "Paso 2: Toque INICIO ALMUERZO al salir",
+            "Paso 3: Toque FIN ALMUERZO al volver",
+            "Paso 4: Toque FINALIZAR JORNADA al terminar",
+            "✓ JORNADA COMPLETADA"
+        ];
+        document.getElementById('nextStepText').innerText = msgs[s];
+    }
+
+    function toggleAdminLogin() { document.getElementById('loginArea').classList.toggle('hidden'); }
+
+    function accessAdmin() {
+        if (document.getElementById('adminCode').value === CLAVE) {
+            document.getElementById('adminPanel').style.display = 'block';
+            document.getElementById('loginArea').classList.add('hidden');
+            document.getElementById('adminUserTitle').innerText = db.user || "Ninguno";
+            initLeaflet();
+        } else { alert("Código Incorrecto"); }
+    }
+
+    function initLeaflet() {
+        if (!map) {
+            map = L.map('map').setView([0, 0], 2);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+            pathLine = L.polyline([], {color: '#3b82f6', weight: 6}).addTo(map);
+        }
+        drawMap();
+    }
+
+    function drawMap() {
+        if (!pathLine) return;
+        const pts = db.path.map(x => [x.lat, x.lng]);
+        pathLine.setLatLngs(pts);
+        if (pts.length > 0) {
+            map.fitBounds(pathLine.getBounds());
+            L.marker(pts[pts.length - 1]).addTo(map).bindPopup("Última ubicación: " + db.path[db.path.length-1].t);
+        }
+    }
+
+    function exportToExcel() {
+        const gpsData = db.path.map(p => `${p.t}(${p.lat},${p.lng})`).join(' | ');
+        const row = [{
+            "COBRADOR": db.user,
+            "INICIO": db.times.start,
+            "ALMUERZO_IN": db.times.lunchStart,
+            "ALMUERZO_OUT": db.times.lunchEnd,
+            "FIN_JORNADA": db.times.end,
+            "RECORRIDO_GPS": gpsData
+        }];
+        const ws = XLSX.utils.json_to_sheet(row);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Reporte");
+        XLSX.writeFile(wb, `Reporte_${db.user || 'Desconocido'}.xlsx`);
+    }
+
+    function resetAll() {
+        if(confirm("Se borrarán todos los datos del cobrador actual. ¿Continuar?")) {
+            localStorage.removeItem('fieldDataV3');
+            location.reload();
+        }
+    }
+
+    function saveData() { localStorage.setItem('fieldDataV3', JSON.stringify(db)); }
+
+    window.onload = () => {
+        refreshInterface();
+        if (db.step >= 2 && db.step < 5) initGPS();
+    };
+</script>
+</body>
+</html>
